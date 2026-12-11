@@ -1,6 +1,11 @@
+import com.sphereon.gradle.plugin.configureJsTargetIfEnabled
+import com.sphereon.gradle.plugin.configureWasmJsTargetIfEnabled
+import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
+
 plugins {
-    alias(sureplug.plugins.org.jetbrains.kotlin.multiplatform)
-    alias(sureplug.plugins.org.jetbrains.kotlin.plugin.serialization)
+    alias(sphereonplug.plugins.org.jetbrains.kotlin.multiplatform)
+    alias(sphereonplug.plugins.org.jetbrains.kotlin.plugin.serialization)
+    id("maven-publish")
 }
 
 
@@ -8,28 +13,16 @@ plugins {
 kotlin {
     jvm()
 
-    js(IR) {
-        /* browser {
-             useEsModules()
-             commonWebpackConfig {
-                 devServer = KotlinWebpackConfig.DevServer().apply {
-                     port = 8083
-                 }
-             }
-         }*/
+    configureJsTargetIfEnabled {
+        outputModuleName = "@sphereon/openid-federation-http-resolver"
         nodejs {
             useEsModules()
-            testTask {
-                /*useMocha {
-                    timeout = "5000"
-                }*/
-            }
+            binaries.library()
+            generateTypeScriptDefinitions()
         }
-        binaries.library()
-        generateTypeScriptDefinitions()
         compilations["main"].packageJson {
             name = "@sphereon/openid-federation-http-resolver"
-            version = rootProject.extra["npmVersion"] as String
+            version = rootProject.version.toString()
             description = "OpenID Federation HTTP Resolver Module"
             customField("description", "OpenID Federation HTTP Resolver Module")
             customField("license", "Apache-2.0")
@@ -52,35 +45,45 @@ kotlin {
         }
     }
 
+    @OptIn(ExperimentalWasmDsl::class)
+    configureWasmJsTargetIfEnabled {
+        nodejs()
+        binaries.library()
+        generateTypeScriptDefinitions()
+    }
+
     sourceSets {
         val commonMain by getting {
             dependencies {
-                implementation(surelib.org.jetbrains.kotlinx.datetime)
-                implementation(surelib.org.jetbrains.kotlinx.coroutines.core)
-                implementation(surelib.org.jetbrains.kotlinx.serialization.json)
-                implementation(surelib.io.ktor.client.core)
-                api(projects.modules.openidFederationCache)
-                api(projects.modules.openidFederationLogger)
+                implementation(sphereonlib.org.jetbrains.kotlinx.datetime)
+                implementation(sphereonlib.org.jetbrains.kotlinx.coroutines.core)
+                implementation(sphereonlib.org.jetbrains.kotlinx.serialization.json)
+                implementation(sphereonlib.io.ktor.client.core)
+                // IDK-compatible caching infrastructure
+                api(projects.modules.openidFederationCorePublic)
+                api(projects.modules.openidFederationCoreImpl)
+                // IDK logging API
+                api(idklib.sphereon.idk.lib.core.api.public)
             }
         }
 
         val commonTest by getting {
             dependencies {
                 implementation(kotlin("test"))
-                implementation(surelib.org.jetbrains.kotlinx.coroutines.test)
-                implementation(surelib.io.ktor.client.mock)
+                implementation(sphereonlib.org.jetbrains.kotlinx.coroutines.test)
+                implementation(sphereonlib.io.ktor.client.mock)
             }
         }
         val jvmMain by getting {
             dependencies {
-                implementation(libs.ktor.client.cio)
+                implementation(sphereonlib.io.ktor.client.cio)
             }
         }
 
         val jvmTest by getting {
             dependencies {
                 implementation(kotlin("test-junit5"))
-                implementation("org.junit.jupiter:junit-jupiter:5.10.1")
+                implementation(sphereonlib.org.junit.jupiter.junit.jupiter.asProvider())
             }
         }
     }
@@ -88,4 +91,22 @@ kotlin {
 
 tasks.named<Test>("jvmTest") {
     useJUnitPlatform()
+}
+
+publishing {
+    publications {
+        withType<MavenPublication>().configureEach {
+            pom {
+                name.set("OpenID Federation HTTP Resolver")
+                description.set("HTTP metadata resolver used by the OpenID Federation client")
+                url.set("https://github.com/Sphereon-Opensource/openid-federation")
+                licenses {
+                    license {
+                        name.set("The Apache License, Version 2.0")
+                        url.set("http://www.apache.org/licenses/LICENSE-2.0.txt")
+                    }
+                }
+            }
+        }
+    }
 }

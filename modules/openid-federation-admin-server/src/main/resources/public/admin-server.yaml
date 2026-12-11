@@ -1,7 +1,5 @@
 openapi: 3.0.3
 tags:
-  - name: accounts
-    description: Account management operations
   - name: authority-hints
     description: Authority hint management
   - name: keys
@@ -12,19 +10,30 @@ tags:
     description: Subordinate entity management
   - name: trust-marks
     description: Trust Mark management and operations
+  - name: trust-anchor-hints
+    description: Trust anchor hint management
+  - name: constraints
+    description: Subordinate constraint management
   - name: system
     description: System and operation logs
 
 info:
   title: OpenID Federation Admin Server API
-  description: This API enables management of federated entity data and metadata within an OpenID Federation environment.
+  description: |
+    Core admin API for federated entity data and metadata within an OpenID Federation environment
+    (keys, metadata, subordinates, trust marks, health, cache stats, …).
+
+    LEGACY account management (`/accounts`) is **not** part of this core surface. It lives in the
+    optional `admin-accounts.yaml` spec and is only contributed at runtime when
+    `openid-federation-account-http` is on the classpath and `identity.mode=legacy`.
+    Platform hosts must not treat Account REST as a required API.
   contact:
     name: Sphereon
     email: info@sphereon.com
   license:
     name: Apache 2.0
     url: 'http://www.apache.org/licenses/LICENSE-2.0.html'
-  version: 0.20.13-d42
+  version: 0.25.0-1.1
 servers:
   - url: /
     description: Admin Server
@@ -32,97 +41,6 @@ security:
   - oAuth2: [ ]
   - bearerAuth: [ ]
 paths:
-  /accounts:
-    get:
-      tags:
-        - accounts
-      summary: List all accounts
-      operationId: listAccounts
-      description: Retrieve a list of all accounts.
-      parameters:
-        - $ref: '#/components/parameters/AccountUsername'
-      responses:
-        '200':
-          description: Accounts retrieved successfully
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AccountsResponse'
-        '401':
-          description: Unauthorized
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AdminErrorResponse'
-        '500':
-          description: Server error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AdminErrorResponse'
-    post:
-      tags:
-        - accounts
-      summary: Register a new tenant account
-      operationId: registerNewTenantAccount
-
-      description: Endpoint for an admin to create a new account.
-      parameters:
-        - $ref: '#/components/parameters/AccountUsername'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CreateAccount'
-      responses:
-        '201':
-          description: Account created successfully
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Account'
-        '400':
-          description: Invalid request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AdminErrorResponse'
-        '409':
-          description: 'Conflict (e.g., account already exists)'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AdminErrorResponse'
-    delete:
-      tags:
-        - accounts
-      summary: Delete current account
-      operationId: deleteCurrentAccount
-
-      description: Delete the account.
-      parameters:
-        - $ref: '#/components/parameters/AccountUsername'
-      responses:
-        '200':
-          description: Account deleted successfully
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Account'
-        '401':
-          description: Unauthorized
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AdminErrorResponse'
-        '500':
-          description: Server error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AdminErrorResponse'
-
   '/keys':
     get:
       tags:
@@ -130,7 +48,7 @@ paths:
       summary: List all keys
       operationId: listKeys
 
-      description: Retrieve all keys associated with the specified account.
+      description: Retrieve all keys associated with the specified tenant (federation entity context).
       parameters:
         - $ref: '#/components/parameters/AccountUsername'
       responses:
@@ -139,7 +57,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AccountJwksResponse'
+                $ref: '#/components/schemas/TenantJwksResponse'
         '400':
           description: Invalid request
           content:
@@ -163,7 +81,7 @@ paths:
         - keys
       summary: Create a new key
 
-      description: Create a new key for the specified account.
+      description: Create a new key for the specified tenant (federation entity context).
       operationId: createKey
       parameters:
         - $ref: '#/components/parameters/AccountUsername'
@@ -176,11 +94,11 @@ paths:
               $ref: '#/components/schemas/CreateKey'
       responses:
         '201':
-          description: Key created successfully
+          description: Key created successfully (managed TenantJwk record; JSON shape includes id/kms/accountId)
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Jwk'
+                $ref: '#/components/schemas/TenantJwk'
         '400':
           description: Invalid request
           content:
@@ -193,13 +111,79 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AdminErrorResponse'
+  '/keys/signing-selection':
+    get:
+      tags:
+        - keys
+      summary: Get the signing key selection
+      description: >-
+        The key that signs the account's Entity Configuration, Subordinate Statements, Trust Marks and other
+        federation responses. Statements are signed only with the selected key; until a key is selected nothing can
+        be signed.
+      operationId: getSigningKeySelection
+      parameters:
+        - $ref: '#/components/parameters/AccountUsername'
+      responses:
+        '200':
+          description: The current selection and its revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SigningKeySelection'
+        '404':
+          description: Account not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminErrorResponse'
+    put:
+      tags:
+        - keys
+      summary: Select the signing key
+      description: >-
+        Selects an active key of the account as its signing key, or clears the selection with a null
+        selectedKeyId. expectedRevision must equal the revision last read; a concurrent change is refused.
+      operationId: setSigningKeySelection
+      parameters:
+        - $ref: '#/components/parameters/AccountUsername'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetSigningKeySelection'
+      responses:
+        '200':
+          description: The updated selection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SigningKeySelection'
+        '400':
+          description: Invalid request, or the key is not an active key of this account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminErrorResponse'
+        '404':
+          description: Account or key not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminErrorResponse'
+        '409':
+          description: The selection changed since expectedRevision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminErrorResponse'
   '/keys/{keyId}':
     delete:
       tags:
         - keys
       summary: Revoke a key
 
-      description: Revoke a key by its ID for the specified account.
+      description: Revoke a key by its ID for the specified tenant (federation entity context).
       operationId: revokeKey
       parameters:
         - $ref: '#/components/parameters/AccountUsername'
@@ -218,11 +202,11 @@ paths:
           description: The reason for revoking the key.
       responses:
         '200':
-          description: Key revoked successfully
+          description: Key revoked successfully (managed TenantJwk record)
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Jwk'
+                $ref: '#/components/schemas/TenantJwk'
         '400':
           description: Invalid request
           content:
@@ -554,6 +538,212 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AdminErrorResponse'
+
+  '/trust-anchor-hints':
+    get:
+      tags:
+        - trust-anchor-hints
+      summary: Get trust anchor hints
+      operationId: getTrustAnchorHints
+      description: Retrieve all trust anchor hints for the specified account.
+      parameters:
+        - $ref: '#/components/parameters/AccountUsername'
+      responses:
+        '200':
+          description: Successfully retrieved trust anchor hints
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrustAnchorHintsResponse'
+        '404':
+          description: Account not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminErrorResponse'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminErrorResponse'
+    post:
+      tags:
+        - trust-anchor-hints
+      summary: Create a trust anchor hint
+      operationId: createTrustAnchorHint
+      description: Add a new trust anchor hint for the specified account.
+      parameters:
+        - $ref: '#/components/parameters/AccountUsername'
+      requestBody:
+        description: Trust anchor hint data
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTrustAnchorHint'
+      responses:
+        '201':
+          description: Trust anchor hint created successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrustAnchorHint'
+        '400':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminErrorResponse'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminErrorResponse'
+  '/trust-anchor-hints/{id}':
+    delete:
+      tags:
+        - trust-anchor-hints
+      summary: Delete a trust anchor hint
+      description: Remove a trust anchor hint by its ID for the specified account.
+      operationId: deleteTrustAnchorHint
+      parameters:
+        - $ref: '#/components/parameters/AccountUsername'
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: The ID of the trust anchor hint to be deleted.
+      responses:
+        '200':
+          description: Trust anchor hint deleted successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrustAnchorHint'
+        '404':
+          description: Trust anchor hint or account not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminErrorResponse'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminErrorResponse'
+
+  '/subordinates/{subordinateId}/constraints':
+    get:
+      tags:
+        - constraints
+      summary: Get subordinate constraints
+      operationId: getSubordinateConstraints
+      description: Retrieve constraints for the specified subordinate.
+      parameters:
+        - $ref: '#/components/parameters/AccountUsername'
+        - name: subordinateId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: The ID of the subordinate.
+      responses:
+        '200':
+          description: Successfully retrieved subordinate constraints
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubordinateConstraints'
+        '404':
+          description: Subordinate or constraints not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminErrorResponse'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminErrorResponse'
+    put:
+      tags:
+        - constraints
+      summary: Create or update subordinate constraints
+      operationId: setSubordinateConstraints
+      description: Set constraints for the specified subordinate.
+      parameters:
+        - $ref: '#/components/parameters/AccountUsername'
+        - name: subordinateId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: The ID of the subordinate.
+      requestBody:
+        description: Constraints data
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateSubordinateConstraints'
+      responses:
+        '200':
+          description: Constraints set successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubordinateConstraints'
+        '400':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminErrorResponse'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminErrorResponse'
+    delete:
+      tags:
+        - constraints
+      summary: Delete subordinate constraints
+      operationId: deleteSubordinateConstraints
+      description: Remove constraints for the specified subordinate.
+      parameters:
+        - $ref: '#/components/parameters/AccountUsername'
+        - name: subordinateId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: The ID of the subordinate.
+      responses:
+        '200':
+          description: Constraints deleted successfully
+        '404':
+          description: Subordinate or constraints not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminErrorResponse'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminErrorResponse'
+
   '/entity-statement':
     get:
       tags:
@@ -1672,7 +1862,7 @@ components:
             type: object
             required:
               - sub
-              - trust_mark_id
+              - trust_mark_type
             properties:
               sub:
                 type: string
@@ -1680,7 +1870,7 @@ components:
                 example: http://localhost:8080/trust-mark-holder
                 minLength: 10
                 maxLength: 2048
-              trust_mark_id:
+              trust_mark_type:
                 type: string
                 description: 'Unique identifier of the Trust Mark Type. Should be collision-resistant across federations.'
                 example: http://localhost:8080/trust-mark-types/exampleType
@@ -1692,8 +1882,8 @@ components:
                 description: Optional URL to a logo for the Trust Mark entity.
                 example: https://example.com/logo
               exp:
-                type: integer
-                description: Optional expiration time of the Trust Mark in seconds since the epoch
+                type: number
+                description: Optional expiration time of the Trust Mark. RFC 7519 NumericDate (seconds since epoch, may contain fractions).
               ref:
                 type: string
                 format: uri
@@ -1706,41 +1896,14 @@ components:
                 description: 'If true, the request will be executed but not persisted.'
                 example: false
               iat:
+                type: number
+                description: The time for the trust mark was issued. RFC 7519 NumericDate (seconds since epoch, may contain fractions).
+              trust_mark_lifetime:
                 type: integer
-                format: int32
-                description: The time for the trust mark was issued.
+                description: The lifetime of the Trust Mark in seconds. When present, it indicates how long the Trust Mark should be considered valid from the time of issuance (iat).
   schemas:
-    AccountsResponse:
-      type: object
-      properties:
-        accounts:
-          type: array
-          items:
-            $ref: '#/components/schemas/Account'
-      required:
-        - accounts
-    Account:
-      type: object
-      properties:
-        id:
-          type: string
-          format: uuid
-          description: The unique identifier for the account.
-          example: "123e4567-e89b-12d3-a456-426614174000"
-        username:
-          type: string
-          description: The username of the account.
-          example: acmecorp
-        identifier:
-          type: string
-          description: The identifier of the account.
-          format: uri
-          example: "https://www.example.com/oidf"
-          pattern: "^https?:\\/\\/.*$"
-      required:
-        - id
-        - username
-
+    # Account / AccountsResponse / CreateAccount live in optional admin-accounts.yaml
+    # (LEGACY account REST). TenantJwk (keys API) lives here; AccountJwk is a schema alias.
     AuthorityHintsResponse:
       type: object
       required:
@@ -1768,21 +1931,26 @@ components:
         - accountId
         - admin
 
-    AccountJwksResponse:
+    TenantJwksResponse:
       type: object
+      description: |
+        List of tenant (federation entity context) keys. Wire shape is unchanged from the
+        historical AccountJwksResponse name (`{ "jwks": [ ... ] }`).
       required:
         - jwks
       properties:
         jwks:
           type: array
           items:
-            $ref: '#/components/schemas/AccountJwk'
+            $ref: '#/components/schemas/TenantJwk'
+    # Deprecated OpenAPI schema name — same object as TenantJwksResponse (clients/tools may still resolve AccountJwksResponse).
+    AccountJwksResponse:
+      $ref: '#/components/schemas/TenantJwksResponse'
     Jwk:
       type: object
       required:
         - kty
         - kid
-        - alg
       properties:
         kty:
           type: string
@@ -1821,6 +1989,7 @@ components:
           type: string
           description: The algorithm associated with the key.
           example: ES256
+          nullable: true
         use:
           type: string
           description: 'The intended use of the key (e.g., sig, enc).'
@@ -1845,9 +2014,9 @@ components:
           description: The SHA-1 thumbprint of the X.509 certificate.
           example: dGhpcyBpcyBqdXN0IGEgdGh1bWJwcmludA
           nullable: true
-        x5tS256:
+        'x5t#S256':
           type: string
-          description: The SHA-256 thumbprint of the X.509 certificate.
+          description: The SHA-256 thumbprint of the X.509 certificate (RFC 7517 member x5t#S256).
           example: sM4KhEI1Y2Sb6-EVr6tJabmJuoP-ZE...
           nullable: true
 
@@ -1867,12 +2036,11 @@ components:
           type: string
           description: The Entity Identifier of the subject.
         exp:
-          type: integer
-          description: Expiration time after which the statement MUST NOT be accepted for processing.
+          type: number
+          description: Expiration time after which the statement MUST NOT be accepted for processing. RFC 7519 NumericDate (seconds since epoch, may contain fractions).
         iat:
-          type: integer
-          format: int32
-          description: The time the statement was issued.
+          type: number
+          description: The time the statement was issued. RFC 7519 NumericDate (seconds since epoch, may contain fractions).
         jwks:
           type: object
           x-tags:
@@ -1886,26 +2054,13 @@ components:
           additionalProperties: true
         metadata_policy:
           additionalProperties: true
+          description: >
+            Present only on Subordinate Statements per OIDFed 1.1 §3.1.3.
+            Entity Configurations published by this server omit this claim.
         crit:
           type: array
           items:
             type: string
-    CreateAccount:
-      type: object
-      properties:
-        username:
-          type: string
-          description: The username of the account.
-          example: acmeco
-          minLength: 1
-          maxLength: 32
-        identifier:
-          type: string
-          description: The identifier of the tenant account.
-          example: https://www.example.com/oidf
-      required:
-        - username
-
     CreateAuthorityHint:
       type: object
       properties:
@@ -1994,7 +2149,7 @@ components:
     CreateReceivedTrustMark:
       type: object
       properties:
-        trust_mark_id:
+        trust_mark_type:
           type: string
           description: The Trust Mark Type identifier.
           example: "https://www.example.com/oidf/trustmark/underageSafetyVerified"
@@ -2003,7 +2158,7 @@ components:
           description: The received Trust Mark JWT.
           example: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
       required:
-        - trust_mark_id
+        - trust_mark_type
         - jwt
 
     CreateSubordinate:
@@ -2021,13 +2176,13 @@ components:
       description: Data Transfer Object for creating a Trust Mark.
       required:
         - sub
-        - trust_mark_id
+        - trust_mark_type
       properties:
         sub:
           type: string
           description: The entity the Trust Mark applies to.
           example: https://entity.example.com
-        trust_mark_id:
+        trust_mark_type:
           type: string
           description: Unique identifier of the Trust Mark Type. Should be collision-resistant across federations.
           example: https://trustframework.example.com/marks/12345
@@ -2036,8 +2191,8 @@ components:
           description: Optional URL to a logo for the Trust Mark entity.
           example: https://example.com/logo.png
         exp:
-          type: integer
-          description: Optional expiration time of the Trust Mark in seconds since the epoch.
+          type: number
+          description: Optional expiration time of the Trust Mark. RFC 7519 NumericDate (seconds since epoch, may contain fractions).
           example: 1706031234
         ref:
           type: string
@@ -2053,7 +2208,7 @@ components:
       required:
         - jwt
         - account_id
-        - trust_mark_id
+        - trust_mark_type
         - sub
         - trust_mark_value
         - iat
@@ -2068,10 +2223,9 @@ components:
           format: uuid
           description: The id of the trustmark owner account.
           example: "123e4567-e89b-12d3-a456-426614174000"
-        trust_mark_id:
+        trust_mark_type:
           type: string
-          format: uuid
-          description: The id of the trustmark type.
+          description: The Trust Mark Type identifier.
         sub:
           type: string
           description: The entity the Trust Mark applies to.
@@ -2080,11 +2234,11 @@ components:
           type: string
           description: The JWT of the Trust Mark.
         iat:
-          type: integer
-          description: 'Time when the signed JWT was issued, using the time format defined for the iat claim in RFC7519.'
+          type: number
+          description: 'Time when the signed JWT was issued. RFC 7519 NumericDate (seconds since epoch, may contain fractions).'
         exp:
-          type: integer
-          description: The time the Trust Mark will expire.
+          type: number
+          description: The time the Trust Mark will expire. RFC 7519 NumericDate (seconds since epoch, may contain fractions).
 
     TrustMarksResponse:
       type: object
@@ -2135,6 +2289,12 @@ components:
               type: array
               items:
                 type: string
+            trust_anchor_hints:
+              type: array
+              description: 'An array of Entity Identifiers of Trust Anchors that the Entity suggests for trust chain resolution.'
+              items:
+                type: string
+                format: uri
             trust_marks:
               type: array
               description: 'An array of JSON objects, each representing a Trust Mark.'
@@ -2146,6 +2306,36 @@ components:
               $ref: '#/components/schemas/TrustMarkOwners'
 
 
+    SigningKeySelection:
+      type: object
+      required: [accountId, entityIdentifier, revision]
+      properties:
+        accountId:
+          type: string
+        entityIdentifier:
+          type: string
+          format: uri
+        selectedKeyId:
+          type: string
+          format: uuid
+          nullable: true
+          description: The selected key, or null when no key is selected.
+        revision:
+          type: integer
+          format: int64
+          description: Changes on every selection change; pass it as expectedRevision when selecting.
+    SetSigningKeySelection:
+      type: object
+      required: [expectedRevision]
+      properties:
+        selectedKeyId:
+          type: string
+          format: uuid
+          nullable: true
+          description: An active key of the account, or null to clear the selection.
+        expectedRevision:
+          type: integer
+          format: int64
     AdminErrorResponse:
       type: object
       required:
@@ -2216,6 +2406,11 @@ components:
           type: string
           format: uri
           description: URL for the homepage of the organization.
+        endpoint_auth_signing_alg_values_supported:
+          type: array
+          description: JSON array containing a list of the JWS signing algorithms supported for endpoint authentication.
+          items:
+            type: string
 
     FederationHistoricalKeysResponse:
       type: object
@@ -2229,8 +2424,8 @@ components:
           format: uri
           description: The Entity's Entity Identifier.
         iat:
-          type: integer
-          description: 'Time when the signed JWT was issued, using the time format defined for the iat claim in RFC7519.'
+          type: number
+          description: 'Time when the signed JWT was issued. RFC 7519 NumericDate (seconds since epoch, may contain fractions).'
         keys:
           type: array
           items:
@@ -2242,26 +2437,30 @@ components:
         - type: object
           x-tags:
             - federation
+          required:
+            - exp
           properties:
             iat:
               type: number
-              format: int32
-              description: The time the key was issued.
+              description: The time the key was issued. RFC 7519 NumericDate (seconds since epoch, may contain fractions).
               example: 1629936000
             exp:
               type: number
-              format: int32
-              description: The time the key will expire.
+              description: Expiration time of the key; after it the key MUST NOT be considered valid. RFC 7519 NumericDate.
               example: 1632528000
             revoked:
               $ref: '#/components/schemas/JwkRevoked'
 
-    AccountJwk:
+    TenantJwk:
       allOf:
         - $ref: '#/components/schemas/Jwk'
         - type: object
           x-tags:
             - federation
+          description: |
+            Managed key record for a federation entity context (tenant).
+            JSON property names are stable (including `accountId` for the owner id).
+            The historical OpenAPI schema name was AccountJwk — see schema alias below.
           required:
             - id
           properties:
@@ -2281,7 +2480,9 @@ components:
             accountId:
               type: string
               format: uuid
-              description: The ID of the account associated with this JWK.
+              description: |
+                Owner federation entity context id (LEGACY Account.id / PLATFORM IDK tenant id).
+                JSON name remains `accountId` for wire compatibility.
               example: "123e4567-e89b-12d3-a456-426614174000"
             revokedAt:
               type: string
@@ -2300,17 +2501,21 @@ components:
               description: The timestamp when the JWK was created.
               example: '2024-08-06T12:34:56Z'
               nullable: true
+    # Deprecated OpenAPI schema name — same object as TenantJwk (clients/tools may still resolve AccountJwk).
+    AccountJwk:
+      $ref: '#/components/schemas/TenantJwk'
 
     JwkRevoked:
       type: object
       required:
-        - revokedAt
+        - revoked_at
       properties:
-        revokedAt:
-          type: string
-          format: date-time
+        revoked_at:
+          type: number
+          description: Time the key was revoked or must be considered revoked. RFC 7519 NumericDate.
         reason:
           type: string
+          description: Revocation reason, one of unspecified, compromised or superseded (OpenID Federation 1.1 §8.7.3).
 
     JwkWithPrivateKey:
       allOf:
@@ -2383,6 +2588,12 @@ components:
         trust_chain:
           type: array
           description: An optional list of trust chain certificates or keys
+          items:
+            type: string
+          nullable: true
+        peer_trust_chain:
+          type: array
+          description: An optional trust chain for the peer entity, used in entity-to-entity communication.
           items:
             type: string
           nullable: true
@@ -2554,9 +2765,9 @@ components:
           format: uuid
           description: The account ID of the Trust Mark holder.
           example: "123e4567-e89b-12d3-a456-426614174000"
-        trust_mark_id:
+        trust_mark_type:
           type: string
-          description: The Trust Mark type identifier.
+          description: The Trust Mark Type identifier.
           example: "https://www.example.com/oidf/trustmark/underageSafetyVerified"
         jwt:
           type: string
@@ -2586,12 +2797,12 @@ components:
           format: date-time
           description: Entity Identifier of the subject of the resolve response.
         iat:
-          type: integer
-          description: The time whem this resolution was issued.
+          type: number
+          description: The time when this resolution was issued. RFC 7519 NumericDate (seconds since epoch, may contain fractions).
           example: 1706031234
         exp:
-          type: integer
-          description: Time when this resolution is no longer valid. This is expressed as Seconds Since the Epoch.
+          type: number
+          description: Time when this resolution is no longer valid. RFC 7519 NumericDate (seconds since epoch, may contain fractions).
           example: 1706031234
         metadata:
           type: object
@@ -2750,16 +2961,26 @@ components:
           properties:
             metadata_policy:
               additionalProperties: true
+              description: >
+                Metadata policy applying to the subject and its Subordinates (OIDFed 1.1 §3.1.3 / §6.1).
+                Must only appear in Subordinate Statements, not Entity Configurations.
             crit:
               type: array
               items:
                 type: string
             metadata_policy_crit:
-              additionalProperties: true
+              type: array
+              items:
+                type: string
+              description: >
+                Critical non-standard metadata policy operator names that MUST be understood
+                (OIDFed 1.1 §3.1.3). MUST NOT be the empty array when present.
             source_endpoint:
               type: string
               format: uri
               description: String containing the fetch endpoint URL from which the Entity Subordinate Statement was issued.
+            constraints:
+              $ref: '#/components/schemas/Constraints'
 
     SubordinateStatementPayload:
       allOf:
@@ -2774,16 +2995,25 @@ components:
           properties:
             metadata_policy:
               additionalProperties: true
+              description: >
+                Metadata policy applying to the subject and its Subordinates (OIDFed 1.1 §3.1.3 / §6.1).
             crit:
               type: array
               items:
                 type: string
             metadata_policy_crit:
-              additionalProperties: true
+              type: array
+              items:
+                type: string
+              description: >
+                Critical non-standard metadata policy operator names that MUST be understood
+                (OIDFed 1.1 §3.1.3). MUST NOT be the empty array when present.
             source_endpoint:
               type: string
               format: uri
               description: String containing the fetch endpoint URL from which the Entity Subordinate Statement was issued.
+            constraints:
+              $ref: '#/components/schemas/Constraints'
 
     StatusResponse:
       type: object
@@ -2796,16 +3026,16 @@ components:
     TrustMark:
       type: object
       properties:
-        id:
+        trust_mark_type:
           type: string
-          description: The Trust Mark identifier. It MUST be the same value as the id claim contained in the Trust Mark JWT.
-          example: example-trust-mark-id
+          description: The Trust Mark Type identifier. It MUST be the same value as the trust_mark_type claim contained in the Trust Mark JWT.
+          example: https://example.com/trust-marks/member
         trust_mark:
           type: string
           description: A signed JSON Web Token that represents a Trust Mark.
           example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c
       required:
-        - id
+        - trust_mark_type
         - trust_mark
 
     TrustMarkIssuersResponse:
@@ -2864,6 +3094,9 @@ components:
 
     TrustMarkOwners:
       type: object
+      description: >
+        Trust Mark types the Federation Operator knows are owned by an Entity other than their issuers, mapped to
+        that owner (OpenID Federation 1.1 section 7.2). Present only in a Trust Anchor's Entity Configuration.
       additionalProperties:
         $ref: '#/components/schemas/TrustMarkOwner'
       example:
@@ -2874,23 +3107,28 @@ components:
               - alg: RS256
                 e: AQAB
                 kid: key1
-                kmsKeyRef: key1
-                kms: memory
                 kty: RSA
                 'n': pnXBOusEANuug6ewezb9J_...
                 use: sig
     TrustMarkOwner:
       type: object
+      required:
+        - sub
+        - jwks
       properties:
         sub:
           type: string
-          description: Identifier of the Trust Mark owner
+          description: Entity Identifier of the Trust Mark Owner.
         jwks:
-          type: array
-          items:
-            $ref: '#/components/schemas/Jwk'
-        additionalProperties:
-          type: string
+          type: object
+          description: The owner's Federation Entity Keys used to sign Trust Mark delegations.
+          required:
+            - keys
+          properties:
+            keys:
+              type: array
+              items:
+                $ref: '#/components/schemas/Jwk'
 
     TrustMarkPayload:
       type: object
@@ -2904,21 +3142,21 @@ components:
           type: string
           description: The entity the Trust Mark applies to.
           example: https://entity.example.com
-        id:
+        trust_mark_type:
           type: string
           description: The Trust Mark Type identifier.
           example: "https://www.example.com/oidf/trustmark/underageSafetyVerified"
         iat:
-          type: integer
-          description: The time the Trust Mark was issued.
+          type: number
+          description: The time the Trust Mark was issued. RFC 7519 NumericDate (seconds since epoch, may contain fractions).
           example: 1706031234
         logo_uri:
           type: string
           description: Optional URL to a logo for the Trust Mark entity.
           example: https://example.com/logo.png
         exp:
-          type: integer
-          description: The time the Trust Mark expires.
+          type: number
+          description: The time the Trust Mark expires. RFC 7519 NumericDate (seconds since epoch, may contain fractions).
           example: 1706031234
         ref:
           type: string
@@ -2928,11 +3166,14 @@ components:
           type: string
           description: Optional delegation claim as a JWT that delegates the right to issue this Trust Mark.
           example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+        trust_mark_lifetime:
+          type: integer
+          description: The lifetime of the Trust Mark in seconds. When present, it indicates how long the Trust Mark should be considered valid from the time of issuance (iat).
 
     TrustMarkListRequest:
       type: object
       properties:
-        trust_mark_id:
+        trust_mark_type:
           type: string
           description: The Trust Mark Type identifier.
           example: "https://www.example.com/oidf/trustmark/underageSafetyVerified"
@@ -2941,12 +3182,12 @@ components:
           description: The entity the Trust Mark applies to.
           example: https://entity.example.com
       required:
-        - trust_mark_id
+        - trust_mark_type
 
     TrustMarkRequest:
       type: object
       properties:
-        trust_mark_id:
+        trust_mark_type:
           type: string
           description: The Trust Mark Type identifier.
           example: "https://www.example.com/oidf/trustmark/underageSafetyVerified"
@@ -2955,7 +3196,7 @@ components:
           description: The entity the Trust Mark applies to.
           example: https://entity.example.com
       required:
-        - trust_mark_id
+        - trust_mark_type
         - sub
 
     TrustMarkStatusRequest:
@@ -2965,17 +3206,17 @@ components:
           type: string
           description: The entity the Trust Mark applies to.
           example: https://entity.example.com
-        trust_mark_id:
+        trust_mark_type:
           type: string
           description: The Trust Mark Type identifier.
           example: "https://www.example.com/oidf/trustmark/underageSafetyVerified"
         iat:
-          type: integer
-          description: The time the Trust Mark was issued.
+          type: number
+          description: The time the Trust Mark was issued. RFC 7519 NumericDate (seconds since epoch, may contain fractions).
           example: 1706031234
       required:
         - sub
-        - trust_mark_id
+        - trust_mark_type
 
     TrustMarkStatusResponse:
       type: object
@@ -3038,8 +3279,7 @@ components:
       properties:
         trustChain:
           type: array
-          nullable: true
-          description: A list of strings representing the resolved trust chain. Each string contains a JWT.
+          description: A list of strings representing the resolved trust chain. Each string contains a JWT. Empty if resolution failed.
           items:
             type: string
         errorMessage:
@@ -3047,7 +3287,7 @@ components:
           nullable: true
           description: Error message in case of a failure, if any.
       required:
-        - error
+        - trustChain
     TrustMarkValidationResponse:
       type: object
       properties:
@@ -3057,3 +3297,119 @@ components:
           type: string
       required:
         - isValid
+
+    TrustAnchorHintsResponse:
+      type: object
+      required:
+        - trustAnchorHints
+      properties:
+        trustAnchorHints:
+          type: array
+          items:
+            $ref: '#/components/schemas/TrustAnchorHint'
+
+    TrustAnchorHint:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        identifier:
+          type: string
+        accountId:
+          type: string
+          format: uuid
+      required:
+        - id
+        - identifier
+        - accountId
+
+    CreateTrustAnchorHint:
+      type: object
+      properties:
+        identifier:
+          type: string
+          description: The identifier of the trust anchor hint (Entity Identifier of a Trust Anchor).
+          minLength: 10
+          maxLength: 2048
+      required:
+        - identifier
+
+    Constraints:
+      type: object
+      description: Constraints that apply to a subordinate entity in the trust chain.
+      properties:
+        max_path_length:
+          type: integer
+          minimum: 0
+          description: Maximum number of Intermediate Entities between the Entity setting this constraint and the subject of a Trust Chain containing it; zero permits no Intermediates.
+        naming_constraints:
+          $ref: '#/components/schemas/NamingConstraints'
+        allowed_entity_types:
+          type: array
+          description: >-
+            Entity Type Identifiers permitted in Resolved Metadata. When absent, all declared
+            types are unrestricted; an empty array permits only federation_entity.
+            federation_entity is always permitted and MUST NOT be explicitly listed.
+          items:
+            type: string
+
+    NamingConstraints:
+      type: object
+      description: Constraints on Entity Identifiers of subordinate entities.
+      properties:
+        permitted:
+          type: array
+          description: Entity Identifier patterns that are permitted.
+          items:
+            type: string
+        excluded:
+          type: array
+          description: Entity Identifier patterns that are excluded.
+          items:
+            type: string
+
+    SubordinateConstraints:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The unique identifier for the constraint record.
+        accountId:
+          type: string
+          format: uuid
+          description: The ID of the account.
+        subordinateId:
+          type: string
+          format: uuid
+          description: The ID of the subordinate.
+        constraints:
+          $ref: '#/components/schemas/Constraints'
+        createdAt:
+          type: string
+          format: date-time
+          description: The timestamp when the constraints were created.
+      required:
+        - id
+        - accountId
+        - subordinateId
+        - constraints
+
+    CreateSubordinateConstraints:
+      type: object
+      properties:
+        max_path_length:
+          type: integer
+          minimum: 0
+          description: Maximum number of Intermediate Entities between the Entity setting this constraint and the subject of a Trust Chain containing it; zero permits no Intermediates.
+        naming_constraints:
+          $ref: '#/components/schemas/NamingConstraints'
+        allowed_entity_types:
+          type: array
+          description: >-
+            Entity Type Identifiers permitted in Resolved Metadata. When absent, all declared
+            types are unrestricted; an empty array permits only federation_entity.
+            federation_entity is always permitted and MUST NOT be explicitly listed.
+          items:
+            type: string

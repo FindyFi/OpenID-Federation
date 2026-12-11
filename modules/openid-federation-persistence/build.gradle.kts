@@ -3,16 +3,16 @@
 import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
 
 plugins {
-    alias(sureplug.plugins.org.jetbrains.kotlin.multiplatform)
-    id("app.cash.sqldelight") version "2.0.2"
+    alias(sphereonplug.plugins.org.jetbrains.kotlin.multiplatform)
+    id("app.cash.sqldelight") version "2.3.2"
     id("maven-publish")
 }
 
 sqldelight {
     databases {
         create("Database") {
-            packageName = "com.sphereon.oid.fed.persistence"
-            dialect("app.cash.sqldelight:postgresql-dialect:2.0.2")
+            packageName = "com.sphereon.openid.fed.persistence"
+            dialect("app.cash.sqldelight:postgresql-dialect:2.3.2")
             schemaOutputDirectory = file("src/commonMain/resources/db/migration")
             migrationOutputDirectory = file("src/commonMain/resources/db/migration")
             deriveSchemaFromMigrations = true
@@ -32,15 +32,28 @@ kotlin {
             dependencies {
                 implementation(projects.modules.openidFederationOpenapi)
                 implementation(projects.modules.openidFederationCommon)
-                implementation(surelib.org.jetbrains.kotlinx.datetime)
+                // Core module for OidfConfigKeys
+                implementation(projects.modules.openidFederationCorePublic)
+                implementation(sphereonlib.org.jetbrains.kotlinx.datetime)
             }
         }
 
         jvmMain {
             dependencies {
-                implementation(libs.sqldelight.jdbc.driver)
-                implementation(libs.hikari)
-                implementation(libs.postgresql)
+                implementation(sphereonlib.app.cash.sqldelight.jdbc.driver)
+                implementation(sphereonlib.com.zaxxer.hikaricp)
+                implementation(sphereonlib.org.postgresql.postgresql)
+            }
+        }
+
+        val jvmTest by getting {
+            dependencies {
+                implementation(kotlin("test-junit"))
+                implementation(sphereonlib.app.cash.sqldelight.jdbc.driver)
+                implementation(sphereonlib.com.zaxxer.hikaricp)
+                implementation(sphereonlib.org.postgresql.postgresql)
+                implementation(sphereonlib.org.testcontainers.testcontainers)
+                implementation(sphereonlib.org.testcontainers.postgresql)
             }
         }
     }
@@ -48,7 +61,7 @@ kotlin {
 
 publishing {
     publications {
-        create<MavenPublication>("mavenKotlin") {
+        withType<MavenPublication>().configureEach {
 
             pom {
                 name.set("OpenID Federation Persistence")
